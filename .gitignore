@@ -12,3 +12,10 @@ __pycache__/
 
 # Large wordlists (exceed GitHub file size limits)
 rockyou.txt
+
+# Heartbleed memory-leak dumps (regenerated on each run)
+dump.bin
+advanced-heartbleed/dump.bin
+
+# Nested challenge repo (has its own .git)
+CNS-CTF/

@@ -6,3 +6,12 @@ sympy>=1.12
 #   pycryptodomex -> `from Cryptodome...`  (Noncense, hacking session 1/noncensical)
 pycryptodome>=3.20
 pycryptodomex>=3.20
+
+# X.509 / RSA / TLS primitives (advanced-heartbleed, heartbleed_exploit)
+cryptography>=42.0
+
+# Packet capture parsing for the pcap challenges (handshake, "S"SH, HTTP"S")
+scapy>=2.5
+
+# HTTP client for the web challenges (Catalogue, hacking session 2/Courier)
+requests>=2.31
