@@ -1,5 +1,7 @@
+#!/usr/bin/env python3
 """
-Web of Trust -- follow valid OpenPGP signatures from the root, not key names.
+Web of Trust -- Heartbleed's calmer cousin: follow VALID OpenPGP signatures
+from the root, never key names.
 
     "A small OpenPGP keyring was recovered from a decommissioned review
      station. One message, message.asc, is still encrypted.
@@ -10,198 +12,253 @@ Web of Trust -- follow valid OpenPGP signatures from the root, not key names.
      Trust is transitive through valid signatures: a key is trustworthy when
      it is the root, or when it carries a good signature from an already
      trusted key. Key names are not evidence."
-    Root fingerprint: 777794A596D47B7CD021CEA3CD8F65DEE2610F1E
 
-FLAG: cns{w0t_1s_4_ch41n_n0t_4_w3b}
+    Root fingerprint (the one key we are told to trust):
+        777794A596D47B7CD021CEA3CD8F65DEE2610F1E
 
-Background: what a "signature on a key" means
----------------------------------------------
-An OpenPGP public key is a bundle of packets:
+The one rule of the web of trust
+--------------------------------
+An OpenPGP key is a bundle of packets: the public key, a user ID
+("WoT Level 1 Reviewer <level1@wot.ctf>"), one or more signatures over that
+user ID, and usually an encryption subkey. Every key signs its OWN user ID
+(a self-signature) -- that proves nothing, anyone can name a key "Root" and
+sign it themselves. What counts is a signature by ANOTHER key: "I, key X,
+certify this user ID belongs to this key." If X is already trusted and the
+signature is cryptographically valid, the signed key becomes trusted too.
 
-    public key packet      (the actual RSA key, it has a fingerprint/key ID)
-    user ID packet         ("WoT Level 1 Reviewer <level1@wot.ctf>")
-    signature packet(s)    (who vouches that this user ID belongs to this key)
-    public SUBKEY packet   (a second key, used for ENCRYPTION)
-    signature packet       (the main key binding that subkey to itself)
+So trust is a walk: start at the root and keep crossing valid signatures to
+new keys. A key nobody-trusted ever signs -- however official its name -- is
+never reached. Here the trusted keys form a single chain; the rest form a
+closed loop that only vouches for itself.
 
-Every key signs its own user ID (a "self-signature"). That proves nothing
-about trust: anyone can make a key called "Root" and sign it themselves.
-What matters is a signature by ANOTHER key: "I, key X, certify that this
-user ID belongs to this key". If X is trusted and the signature is
-cryptographically valid, the signed key becomes trusted too. That is the
-"web of trust", and here it is a chain.
-
-Step 1 -- Import everything into an isolated keyring
-----------------------------------------------------
-Use a throw-away GNUPGHOME so your own ~/.gnupg is not touched:
-
-    export GNUPGHOME=$(mktemp -d)
-    gpg --import root.asc keys/*.asc pubring.asc
-
-The root key's fingerprint is 777794A5...E2610F1E, as given, so root.asc
-is the real root (key ID CD8F65DEE2610F1E = the last 16 hex digits of the
-fingerprint).
-
-Step 2 -- Look at who signed whom
----------------------------------
-    gpg --check-sigs
-
---check-sigs (unlike --list-sigs) actually VERIFIES each signature; "sig!"
-means good, "sig-" means bad. Ignoring the self-signatures, the edges are
-(signer --> signed key):
-
-    Root Authority    CD8F65DEE2610F1E --> Level 1 Reviewer 25B0E4D7467A0586
-    Level 1 Reviewer  25B0E4D7467A0586 --> Level 2 Reviewer 5784EB03EF8A60CF
-    Level 2 Reviewer  5784EB03EF8A60CF --> Level 3 Reviewer 221814FD5B868FC9
-
-    Archive Mirror    D591A425AB73CF88 --> Legacy Signer    22A4061535168455
-    Legacy Signer     22A4061535168455 --> Events Team      98F98BA8F6F5C517
-    Events Team       98F98BA8F6F5C517 --> Level 3 Backup   89CEF46E3EAF4143
-    Level 3 Backup    89CEF46E3EAF4143 --> Archive Mirror   D591A425AB73CF88
-
-Step 3 -- Walk the graph from the root
---------------------------------------
-Start with {Root} trusted, then keep adding any key that has a good
-signature from a key that is already trusted:
-
-    Root -> Level 1 -> Level 2 -> Level 3 Reviewer      (end of the chain)
-
-The other four keys (Mirror -> Legacy -> Events -> Backup -> Mirror) form a
-closed LOOP. All of their signatures are valid, but none of them is signed
-by anything reachable from the root, so they vouch only for each other and
-are never trusted. "WoT Level 3 Backup" is the decoy: its name sounds
-official, but the challenge says names are not evidence.
-
-So the trusted end-of-chain key is:
-    WoT Level 3 Reviewer, fingerprint 37C1270A991F1678154A77AC221814FD5B868FC9
-    with encryption subkey A30A677CFFFC707D
-
-Step 4 -- Check who the message is encrypted to
------------------------------------------------
-    gpg --list-packets message.asc
-      :pubkey enc packet: version 3, algo 1, keyid A30A677CFFFC707D
-
-The message is encrypted to subkey A30A677CFFFC707D, which is exactly the
-Level 3 Reviewer's subkey. This matches the walk from step 3.
-
-Step 5 -- Find the matching secret key among the vaults
--------------------------------------------------------
-The vault file names are just numbers, so look inside each one:
-
-    gpg --list-packets secrets/vault-03.asc
-      keyid: 221814FD5B868FC9   "WoT Level 3 Reviewer"   subkey A30A677CFFFC707D
-
-vault-03.asc holds the Level 3 Reviewer secret key. On import gpg reports the
-public part "not changed", which means it is byte-for-byte the same key we
-already trust (same fingerprint), not a lookalike.
-
-Step 6 -- Decrypt
------------------
-    gpg --import secrets/vault-03.asc
-    gpg --decrypt message.asc
-
-The key has no passphrase, and the plaintext contains the flag.
-
-Takeaway: trust comes from a chain of valid signatures back to an anchor you
-already trust (the root). A key's name, a self-signature, or a ring of keys
-that only vouch for one another proves nothing.
-
-Running this script repeats all of the above automatically:
+How to run
+----------
     python3 solve.py
+
+Each step below prints three things:
+    WHAT   - the step in one line
+    MANUAL - the gpg command you would type to do it by hand
+    FOUND  - what came back
+No answer is hardcoded (not the winning key, not the vault number, not the
+flag): the script discovers each from the previous step, so you can read the
+logic instead of trusting a constant.
 """
 import glob
 import os
 import subprocess
+import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# The ONLY thing we are allowed to take on faith: the challenge tells us this
+# fingerprint is the real root. Everything else is derived from signatures.
 ROOT_FPR = "777794A596D47B7CD021CEA3CD8F65DEE2610F1E"
 
 
+# --------------------------------------------------------------------------
+# small helpers
+# --------------------------------------------------------------------------
 def gpg(home, *args, check=True):
-    """Run gpg against the isolated keyring and return its stdout."""
+    """Run gpg against an isolated keyring (so your real ~/.gnupg is untouched)."""
     r = subprocess.run(
         ["gpg", "--homedir", home, "--batch", "--yes", *args],
         capture_output=True, text=True, cwd=HERE,
     )
     if check and r.returncode != 0:
-        raise RuntimeError(r.stderr)
+        raise RuntimeError(f"gpg {' '.join(args)} failed:\n{r.stderr}")
     return r.stdout + r.stderr
 
 
-def main():
+def step(n, what, manual):
+    """Print a clear, uniform banner for each step."""
+    print()
+    print("=" * 74)
+    print(f"STEP {n}  -  {what}")
+    print(f"  MANUAL: {manual}")
+    print("=" * 74)
+
+
+def short(keyid):
+    """Last 8 hex digits -- easier to read in the console."""
+    return keyid[-8:]
+
+
+# --------------------------------------------------------------------------
+# STEP 0 -- isolated keyring
+# --------------------------------------------------------------------------
+def step0_setup(home):
+    step(0, "Work in a throw-away keyring so your own ~/.gnupg is never touched",
+         "export GNUPGHOME=$(mktemp -d); chmod 700 \"$GNUPGHOME\"")
+    os.chmod(home, 0o700)
     if not os.path.exists(os.path.join(HERE, "root.asc")):
         subprocess.run(["tar", "xf", "dist.tar"], cwd=HERE, check=True)
+        print("  FOUND:  extracted dist.tar")
+    print(f"  FOUND:  using temporary GNUPGHOME = {home}")
 
-    with tempfile.TemporaryDirectory() as home:
-        os.chmod(home, 0o700)
 
-        # Step 1: import all public keys
-        gpg(home, "--import", "root.asc", *sorted(glob.glob(os.path.join(HERE, "keys", "*.asc"))),
-            "pubring.asc", check=False)
+# --------------------------------------------------------------------------
+# STEP 1 -- import every public key
+# --------------------------------------------------------------------------
+def step1_import(home):
+    step(1, "Import the root and every candidate public key",
+         "gpg --import root.asc keys/*.asc pubring.asc")
+    files = ["root.asc", *sorted(glob.glob(os.path.join(HERE, "keys", "*.asc"))), "pubring.asc"]
+    gpg(home, "--import", *files, check=False)
 
-        # Step 2: parse every key and its VERIFIED signatures
-        keys = {}  # key ID -> {"fpr", "uid", "subkeys", "signed_by"}
-        cur = None
-        for line in gpg(home, "--with-colons", "--check-sigs", check=False).splitlines():
-            f = line.split(":")
-            if f[0] == "pub":
-                cur = {"keyid": f[4], "fpr": None, "uid": "", "subkeys": [], "signed_by": set()}
-                keys[f[4]] = cur
-            elif f[0] == "fpr" and cur and cur["fpr"] is None:
-                cur["fpr"] = f[9]
-            elif f[0] == "sub" and cur:
-                cur["subkeys"].append(f[4])
-            elif f[0] == "uid" and cur:
-                cur["uid"] = f[9]
-            elif f[0] == "sig" and cur:
-                good = f[1] == "!"          # '!' = signature checked and valid
-                signer = f[4]
-                if good and signer != cur["keyid"]:   # ignore self-signatures
-                    cur["signed_by"].add(signer)
+    # Confirm root.asc really is the fingerprint the challenge named.
+    listing = gpg(home, "--with-colons", "--fingerprint", check=False)
+    have_root = ROOT_FPR in listing
+    print(f"  FOUND:  imported {len(files)} files")
+    print(f"  FOUND:  root fingerprint {ROOT_FPR} present in keyring = {have_root}")
+    if not have_root:
+        sys.exit("root key not found -- cannot anchor trust")
 
-        print("Signature edges (signer --> signed):")
+
+# --------------------------------------------------------------------------
+# STEP 2 -- read the VERIFIED signatures and build the graph
+# --------------------------------------------------------------------------
+def step2_edges(home):
+    step(2, "Verify every signature and record who signed whom",
+         "gpg --check-sigs        (sig! = valid, sig- = bad; ignore self-sigs)")
+
+    # --check-sigs (not --list-sigs) actually checks each signature.
+    # In --with-colons output, a 'sig' line's field 2 is '!' when the signature
+    # verified; field 5 is the signer's key ID.
+    keys = {}   # keyid -> {keyid, fpr, uid, subkeys[], signed_by set()}
+    cur = None
+    for line in gpg(home, "--with-colons", "--check-sigs", check=False).splitlines():
+        f = line.split(":")
+        tag = f[0]
+        if tag == "pub":
+            cur = {"keyid": f[4], "fpr": None, "uid": "", "subkeys": [], "signed_by": set()}
+            keys[f[4]] = cur
+        elif tag == "fpr" and cur and cur["fpr"] is None:
+            cur["fpr"] = f[9]
+        elif tag == "uid" and cur and not cur["uid"]:
+            cur["uid"] = f[9]
+        elif tag == "sub" and cur:
+            cur["subkeys"].append(f[4])
+        elif tag == "sig" and cur:
+            valid = f[1] == "!"                     # signature cryptographically checked
+            signer = f[4]
+            if valid and signer != cur["keyid"]:    # a real vouch, not a self-signature
+                cur["signed_by"].add(signer)
+
+    print("  FOUND:  verified signature edges (signer --> signed):")
+    for k in keys.values():
+        for s in sorted(k["signed_by"]):
+            signer_uid = keys[s]["uid"] if s in keys else short(s)
+            print(f"            {signer_uid:<38} --> {k['uid']}")
+    return keys
+
+
+# --------------------------------------------------------------------------
+# STEP 3 -- walk trust outward from the root
+# --------------------------------------------------------------------------
+def step3_walk(keys):
+    step(3, "Walk from the root: keep adding keys signed by a trusted key",
+         "(reason over the step-2 edges, starting from the root fingerprint)")
+
+    root = next(k for k in keys.values() if k["fpr"] == ROOT_FPR)
+    trusted = [root["keyid"]]
+    print(f"  FOUND:  anchor      {root['uid']}  [{short(root['keyid'])}]")
+
+    changed = True
+    while changed:
+        changed = False
         for k in keys.values():
-            for s in sorted(k["signed_by"]):
-                print(f"  {keys[s]['uid']:<40} --> {k['uid']}")
+            vouchers = k["signed_by"] & set(trusted)   # trusted keys that signed k
+            if k["keyid"] not in trusted and vouchers:
+                trusted.append(k["keyid"])
+                who = keys[next(iter(vouchers))]["uid"]
+                print(f"  FOUND:  + trusted   {k['uid']}  [{short(k['keyid'])}]"
+                      f"  (signed by {who})")
+                changed = True
 
-        # Step 3: walk trust outward from the root (breadth-first)
-        root = next(k for k in keys.values() if k["fpr"] == ROOT_FPR)
-        trusted = [root["keyid"]]
-        changed = True
-        while changed:
-            changed = False
-            for k in keys.values():
-                if k["keyid"] not in trusted and k["signed_by"] & set(trusted):
-                    trusted.append(k["keyid"])
-                    changed = True
+    untrusted = [k for k in keys.values() if k["keyid"] not in trusted]
+    print("  FOUND:  NOT trusted (no signature path from the root):")
+    for k in untrusted:
+        print(f"            {k['uid']}  [{short(k['keyid'])}]  <-- names here are bait")
 
-        print("\nTrust chain from root:")
-        for kid in trusted:
-            print(f"  {keys[kid]['fpr']}  {keys[kid]['uid']}")
-        untrusted = [k["uid"] for k in keys.values() if k["keyid"] not in trusted]
-        print("Not trusted (no path from root):", ", ".join(untrusted))
+    end = keys[trusted[-1]]
+    print(f"\n  RESULT: end-of-chain trusted key = {end['uid']}")
+    print(f"          fingerprint {end['fpr']}")
+    print(f"          encryption subkey(s): {', '.join(short(s) for s in end['subkeys']) or '(none)'}")
+    return end
 
-        end = keys[trusted[-1]]
 
-        # Step 4: who is the message encrypted to?
-        pkts = gpg(home, "--list-packets", "message.asc", check=False)
-        recipient = pkts.split("pubkey enc packet")[1].split("keyid")[1].split()[0]
-        print(f"\nmessage.asc is encrypted to subkey {recipient}")
-        assert recipient in end["subkeys"], "message not encrypted to the end-of-chain key!"
+# --------------------------------------------------------------------------
+# STEP 4 -- confirm the message is encrypted to that key
+# --------------------------------------------------------------------------
+def step4_recipient(home, end):
+    step(4, "Check which key message.asc is actually encrypted to",
+         "gpg --list-packets message.asc     (look at 'pubkey enc packet' keyid)")
 
-        # Step 5: find the vault holding that key
-        vault = None
-        for v in sorted(glob.glob(os.path.join(HERE, "secrets", "vault-*.asc"))):
-            if end["keyid"] in gpg(home, "--list-packets", v, check=False):
-                vault = v
-        print(f"Matching secret key: {os.path.relpath(vault, HERE)}")
+    pkts = gpg(home, "--list-packets", "message.asc", check=False)
+    # e.g. ":pubkey enc packet: version 3, algo 1, keyid A30A677CFFFC707D"
+    recipient = pkts.split("pubkey enc packet", 1)[1].split("keyid", 1)[1].split()[0]
+    print(f"  FOUND:  message is encrypted to subkey {short(recipient)}")
 
-        # Step 6: import it and decrypt
-        gpg(home, "--import", vault, check=False)
-        out = gpg(home, "--pinentry-mode", "loopback", "--passphrase", "",
-                  "--decrypt", "message.asc", check=False)
-        print("\n" + out)
+    if recipient in end["subkeys"]:
+        print("  RESULT: that subkey belongs to the end-of-chain key  ==>  our walk is correct")
+    else:
+        sys.exit(f"  message recipient {short(recipient)} is NOT the trusted key -- re-check step 3")
+    return recipient
+
+
+# --------------------------------------------------------------------------
+# STEP 5 -- find the vault holding the matching secret key
+# --------------------------------------------------------------------------
+def step5_vault(home, end):
+    step(5, "Find which vault-*.asc holds the secret key for the trusted key",
+         "for v in secrets/vault-*.asc; do gpg --list-packets \"$v\"; done")
+
+    match = None
+    for v in sorted(glob.glob(os.path.join(HERE, "secrets", "vault-*.asc"))):
+        pkts = gpg(home, "--list-packets", v, check=False)
+        has = end["keyid"] in pkts or any(sk in pkts for sk in end["subkeys"])
+        name = os.path.basename(v)
+        print(f"  FOUND:  {name:<16} holds trusted key = {has}")
+        if has:
+            match = v
+    if not match:
+        sys.exit("  no vault matches the trusted key")
+    print(f"  RESULT: use {os.path.basename(match)}")
+    return match
+
+
+# --------------------------------------------------------------------------
+# STEP 6 -- import the secret key and decrypt
+# --------------------------------------------------------------------------
+def step6_decrypt(home, vault):
+    step(6, "Import that secret key and decrypt the message",
+         f"gpg --import {os.path.relpath(vault, HERE)} && gpg --decrypt message.asc")
+
+    gpg(home, "--import", vault, check=False)
+    out = gpg(home, "--pinentry-mode", "loopback", "--passphrase", "",
+              "--decrypt", "message.asc", check=False)
+    print("  FOUND:  decrypted plaintext:\n")
+    for line in out.strip().splitlines():
+        print(f"            {line}")
+
+
+# --------------------------------------------------------------------------
+def main():
+    print(__doc__.strip())
+    with tempfile.TemporaryDirectory() as home:
+        step0_setup(home)
+        step1_import(home)
+        keys = step2_edges(home)
+        end = step3_walk(keys)
+        step4_recipient(home, end)
+        vault = step5_vault(home, end)
+        step6_decrypt(home, vault)
+    print("\n" + "=" * 74)
+    print("Takeaway: trust is a chain of VALID signatures back to an anchor you")
+    print("already trust. A key's name, its self-signature, or a ring of keys")
+    print("that only vouch for each other proves nothing.")
+    print("=" * 74)
 
 
 if __name__ == "__main__":

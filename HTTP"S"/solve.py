@@ -256,3 +256,22 @@ def rsa_pubkey_from_der(der):
 
 if __name__ == "__main__":
     main()
+"""
+n = int(
+    "519982aad146d6e9d59c741d744d9215c525cf12b84c38e2da2647429a12d1bb4e8e450daba5fd59485472abd76bcd2ade980eefd15e4ac8498cbc04c4be3ff9",
+    16,
+)
+e = 65537
+
+a = isqrt(n); a += (a*a < n)
+while not is_square(a^2 - n):
+    a += 1
+b = isqrt(a^2 - n)
+p, q = a - b, a + b
+
+print("p =", p)
+print("q =", q)
+
+d = pow(e, -1, (p-1)*(q-1))
+print("d =", d)
+"""

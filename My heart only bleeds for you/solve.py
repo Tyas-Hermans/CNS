@@ -1,4 +1,4 @@
-r"""
+"""
 My heart only bleeds for you -- Heartbleed (CVE-2014-0160).
 
     "A legacy internal service still runs on port 50021 ... it still
