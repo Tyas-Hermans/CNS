@@ -42,7 +42,7 @@ import sys
 import re
 import urllib.request
 
-BASE = "http://cns-test.idlab.uantwerpen.be:50023"
+BASE = "http://cns-test.idlab.uantwerpen.be:50012"
 SEQUENCE = [9001, 9002, 9003]
 
 
